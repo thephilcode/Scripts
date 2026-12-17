@@ -16,8 +16,7 @@ HEVC_CRF=28
 PIX_FORMAT=(-pix_fmt yuv420p10le)
 HEVC_PARAMS=(-x265-params bframes=4:rc-lookahead=40:ref=4)
 COMMENTS=(-metadata comment="Re-encoded by ScreenPhantom 📺👻"
-          -metadata:s:v:0 comment="Re-encoded by ScreenPhantom 📺👻"
-          -metadata:s:a:0 comment="Re-encoded by ScreenPhantom 📺👻")
+          -metadata:s:v:0 comment="Re-encoded by ScreenPhantom 📺👻")
 
 VIDEO_FILE="${1:-}"
 if [ -z "$VIDEO_FILE" ]; then
@@ -61,6 +60,11 @@ TEMP_NAME="${TEMP_NAME//ddp/opus}"
 TEMP_NAME="${TEMP_NAME//FLAC/OPUS}"
 TEMP_NAME="${TEMP_NAME//flac/opus}"
 
+if [ -n "${rescale+x}" ]; then
+    TEMP_NAME="${TEMP_NAME//1080P/720P}"
+    TEMP_NAME="${TEMP_NAME//1080p/720p}"
+fi
+
 OUTPUT_BASE="$TEMP_NAME"
 if [ "$OUTPUT_BASE" = "$BASE_NAME" ]; then
     OUTPUT_BASE="${BASE_NAME}.reencoded"
@@ -68,10 +72,12 @@ fi
 OUTPUT_FILE="${OUTPUT_BASE}${EXT}"
 echo "Output will be: $OUTPUT_FILE"
 
+[ -n "${rescale+x}" ] && echo "Rescaling to 720P enabled"
+
 # Check for a matching subtitle file
 MAIN_SUB=""
 matching_sub=0
-SUB_DISP="-disposition:s:0 default"
+SUB_DISP=(-disposition:s:0 default)
 for s in *.srt *.ass *.vtt; do
     [ -e "$s" ] || continue
     SUB_EXT=".${s##*.}"
@@ -83,9 +89,10 @@ for s in *.srt *.ass *.vtt; do
     elif [ "$SUB_EXT" = ".srt" ]; then
         SUB_CODEC="copy"
     fi
-    echo "$s" | grep -q ".HI" && SUB_DISP="-disposition:s:0 hearing_impaired"
-    echo "$s" | grep -q "SDH" && SUB_DISP="-disposition:s:0 hearing_impaired"
-    echo "$s" | grep -qi "forced" && SUB_DISP="-disposition:s:0 forced"
+    if [ ! "$SUB_CODEC" = "copy" ]; then COMMENTS+=(-metadata:s:s:0 "comment=Re-encoded by ScreenPhantom 📺👻"); fi
+    echo "$s" | grep -q ".HI" && SUB_DISP=(-disposition:s:0 default+hearing_impaired)
+    echo "$s" | grep -q "SDH" && SUB_DISP=(-disposition:s:0 default+hearing_impaired)
+    echo "$s" | grep -qi "forced" && SUB_DISP=(-disposition:s:0 default+forced)
     if [ "${s%.*}" = "$BASE_NAME" ]; then
         echo "Matching subtitle found"
         matching_sub=1
@@ -101,6 +108,18 @@ if [ ! -e "$MAIN_SUB" ]; then
     MAIN_SUB=""
 fi
 
+# Dynamic bitrate arguments per audio stream
+AUDIO_ARGS=()
+audio_stream_idx=0
+while IFS= read -r channels; do
+    [ -z "$channels" ] && continue
+    this_bitrate="96k"
+    if [ "$channels" -ge 6 ] 2>/dev/null; then this_bitrate="192k"; fi
+    AUDIO_ARGS+=(-c:a:$audio_stream_idx libopus -vbr on -b:a:$audio_stream_idx "$this_bitrate" -ac:a:$audio_stream_idx "$channels")
+    COMMENTS+=(-metadata:s:a:$audio_stream_idx "comment=Re-encoded by ScreenPhantom 📺👻")
+    audio_stream_idx=$((audio_stream_idx + 1))
+done < <(ffprobe -v error -select_streams a -show_entries stream=channels -of default=noprint_wrappers=1:nokey=1 "$VIDEO_FILE" 2>/dev/null)
+
 INPUTS=(-i "$VIDEO_FILE")
 MAPS=(-map 0)
 
@@ -108,13 +127,13 @@ if [ -n "$MAIN_SUB" ]; then
     INPUTS+=(-sub_charenc UTF-8 -i "$MAIN_SUB")
     MAPS+=(-map 1)
 
-    FFMPEG_CMD=(ffmpeg "${INPUTS[@]}" "${MAPS[@]}" "${scale_arg[@]}" -c:v libx265 -preset "$HEVC_PRESET" -crf "$HEVC_CRF" "${PIX_FORMAT[@]}" "${HEVC_PARAMS[@]}" -c:a libopus -vbr on -c:s "$SUB_CODEC" -metadata:s:s:0 language=eng "$SUB_DISP" -map_chapters 0 -map_metadata 0 "${COMMENTS[@]}" -y "$OUTPUT_FILE")
+    FFMPEG_CMD=(ffmpeg "${INPUTS[@]}" "${MAPS[@]}" "${scale_arg[@]}" -c:v libx265 -preset "$HEVC_PRESET" -crf "$HEVC_CRF" "${PIX_FORMAT[@]}" "${HEVC_PARAMS[@]}" "${AUDIO_ARGS[@]}" -c:s "$SUB_CODEC" -metadata:s:s:0 language=eng "${SUB_DISP[@]}" -map_chapters 0 -map_metadata 0 "${COMMENTS[@]}" -y "$OUTPUT_FILE")
 
     if [ -n "${skip_encode+x}" ]; then
-        FFMPEG_CMD=(ffmpeg "${INPUTS[@]}" "${MAPS[@]}" -c:v copy -c:a copy -vbr on -c:s "$SUB_CODEC" -metadata:s:s:0 language=eng "$SUB_DISP" -map_chapters 0 -map_metadata 0 "${COMMENTS[@]}" -y "${BASE_NAME}.muxed${EXT}")
+        FFMPEG_CMD=(ffmpeg "${INPUTS[@]}" "${MAPS[@]}" -c:v copy -c:a copy -vbr on -c:s "$SUB_CODEC" -metadata:s:s:0 language=eng "${SUB_DISP[@]}" -map_chapters 0 -map_metadata 0 "${COMMENTS[@]}" -y "${BASE_NAME}.muxed${EXT}")
     fi
 else
-    FFMPEG_CMD=(ffmpeg "${INPUTS[@]}" "${MAPS[@]}" "${scale_arg[@]}" -c:v libx265 -preset "$HEVC_PRESET" -crf "$HEVC_CRF" "${PIX_FORMAT[@]}" "${HEVC_PARAMS[@]}" -c:a libopus -vbr on -c:s "$SUB_CODEC" -map_chapters 0 -map_metadata 0 "${COMMENTS[@]}" -y "$OUTPUT_FILE")
+    FFMPEG_CMD=(ffmpeg "${INPUTS[@]}" "${MAPS[@]}" "${scale_arg[@]}" -c:v libx265 -preset "$HEVC_PRESET" -crf "$HEVC_CRF" "${PIX_FORMAT[@]}" "${HEVC_PARAMS[@]}" -c:s "$SUB_CODEC" -map_chapters 0 -map_metadata 0 "${COMMENTS[@]}" -y "$OUTPUT_FILE")
 fi
 
 echo
@@ -127,9 +146,15 @@ fi
 echo "================================================================"
 printf '%s\n' "${FFMPEG_CMD[*]}"
 echo "================================================================"
+echo
 
 if [ -n "${fast_forward+x}" ]; then
-    "${FFMPEG_CMD[@]}"
+    "${FFMPEG_CMD[@]}" && notify-send -a brth "Re-encoding completed" "Check $(pwd) to inspect output."
 else
     echo "Copy and paste the above command into this terminal to run it after inspection/tweaks (e.g., adjust -crf for quality)."
+fi
+
+if [ -d "Subs" ]; then
+    echo
+    echo WARNING: "\"Subs\" directory detected! You might want to use the msr.sh script instead to mux any other subtitles in the directory to the output."
 fi

@@ -2,13 +2,8 @@
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
 
-:: v1.6 - 2026-11-23
-:: This version adds better parsing arguments with the addition of the rescale and skip-encode arguments for rescaling and skipping reencoding of videos. 
-:: It also removes the pmode=1:pme=1 hevc parameters because they add 1-3% compression at the cost of possibly increasing CPU usage significantly, and were thus deemed not worth the tradeoff.
-:: Improve codec tag replacement for filenames with more options for both video and audio codecs
-:: Add variable bitrate for audio streams
-:: Add comment to audio stream
-:: Change scale argument to scale=-2:720 for better compatibility with 16:9 aspect ratio videos
+:: v1.6.1 - 2026-11-29
+:: Add replacement of resolution tags in filename when rescaling video
 
 set "scale_arg="
 
@@ -44,6 +39,8 @@ if not exist "%VIDEO_FILE%" (
     exit /b 1
 )
 
+if defined rescale echo Rescaling to 720P enabled
+
 :: Derive output filename with x264 -> x265 replacement (case-insensitive, no full lowering)
 set "BASE_NAME=%~n1"
 set "BASE_EXT=%~x1"
@@ -64,7 +61,7 @@ if "!BASE_EXT!"==".mkv" (
     set "SUB_CODEC=copy"
 )
 
-:: Check and replace first "x264" or "X264"
+:: Check and replace codec names and resolution tags
 set "TEMP_NAME=%BASE_NAME%"
 set "TEMP_NAME=!TEMP_NAME:x264=x265!"
 set "TEMP_NAME=!TEMP_NAME:X264=X265!"
@@ -78,6 +75,11 @@ set "TEMP_NAME=!TEMP_NAME:DDP=OPUS!"
 set "TEMP_NAME=!TEMP_NAME:ddp=opus!"
 set "TEMP_NAME=!TEMP_NAME:FLAC=OPUS!"
 set "TEMP_NAME=!TEMP_NAME:flac=opus!"
+
+if defined rescale (
+    set "TEMP_NAME=!TEMP_NAME:1080P=720P!"
+    set "TEMP_NAME=!TEMP_NAME:1080p=720p!"
+)
 
 set "OUTPUT_BASE=!TEMP_NAME!"
 if "!OUTPUT_BASE!"=="!BASE_NAME!" (
