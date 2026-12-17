@@ -2,18 +2,8 @@
 chcp 65001 >nul
 setlocal enabledelayedexpansion
 
-:: v3.4 - 2026.11.23
-:: Add completion markers to avoid revalidating successfully encoded files
-:: Validate unmarked existing outputs by decoding all video and audio streams
-:: Compare actual audio/video packet end times to reject cleanly truncated outputs
-:: Calculate packet end times inline so validation stays in this script
-:: Add preservation of attached_pic type video streams
-:: Preserve all source stream types, including attachments and data streams
-:: Add comment to each reencoded video and audio stream instead of just the first ones
-:: Improve GalaxyTV name substitution by probing for meta title instead of searching filename
-:: Improve subtitle codec selection by probing for subtitle streams and setting arguments for each stream based on codec name
-:: Exit with errorlevel 1 if any encoding errors occurred, otherwise exit with errorlevel 0 instead of pausing at the end
-:: Change scale argument to scale=-2:720 for better compatibility with 16:9 aspect ratio videos
+:: v3.5 - 2026.12.17
+
 
 set "logfile=reencode_log.txt"
 set "HEVC_PRESET=medium"
@@ -196,40 +186,29 @@ if %error_occurred%==0 (
     for %%f in (*.avi *.mkv *.mp4) do (
         set "orig=%%~nf"
         set "ext=%%~xf"
-        set "is_hevc=0"
-        if not defined force_reencode (
-            ffprobe -c:v hevc -i "%%f" 2>nul 1>nul
-            if !errorlevel! equ 0 (
-                set "is_hevc=1"
-            )
+        set "newname=!orig:AV1=HEVC!"
+        set "newname=!newname:AVC=HEVC!"
+        set "newname=!newname:x264=x265!"
+        set "newname=!newname:h264=h265!"
+        set "newname=!newname:AAC=OPUS!"
+        set "newname=!newname:aac=opus!"
+        set "newname=!newname:FLAC=OPUS!"
+        set "newname=!newname:flac=opus!"
+        set "newname=!newname:DDP=OPUS!"
+        set "newname=!newname:ddp=opus!"
+        if !rescale! equ 1 (
+            set "newname=!newname:1080p=720p!"
+            set "newname=!newname:1080P=720P!"
         )
-        if !is_hevc! equ 1 (
-            echo Skipping replacement for !orig!!ext! >> "%logfile%"
-        ) else (
-            set "newname=!orig:AV1=HEVC!"
-            set "newname=!newname:AVC=HEVC!"
-            set "newname=!newname:x264=x265!"
-            set "newname=!newname:h264=h265!"
-            set "newname=!newname:AAC=OPUS!"
-            set "newname=!newname:aac=opus!"
-            set "newname=!newname:FLAC=OPUS!"
-            set "newname=!newname:flac=opus!"
-            set "newname=!newname:DDP=OPUS!"
-            set "newname=!newname:ddp=opus!"
-            if !rescale! equ 1 (
-                set "newname=!newname:1080p=720p!"
-                set "newname=!newname:1080P=720P!"
+        set "newname=!newname!!ext!"
+        if exist "temp_hevc\!newname!" (
+            del "!orig!!ext!"
+            if exist "!orig!.srt" (
+                del "!orig!.srt"
             )
-            set "newname=!newname!!ext!"
-            if exist "temp_hevc\!newname!" (
-                del "!orig!!ext!"
-                if exist "!orig!.srt" (
-                    del "!orig!.srt"
-                )
-                move "temp_hevc\!newname!" ./
-                del "temp_hevc\!newname!.complete" 2>nul
-                echo Replaced !orig!!ext! with !newname! >> "%logfile%"
-            )
+            move "temp_hevc\!newname!" ./
+            del "temp_hevc\!newname!.complete" 2>nul
+            echo Replaced !orig!!ext! with !newname! >> "%logfile%"
         )
     )
     rmdir temp_hevc

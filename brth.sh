@@ -22,13 +22,11 @@ for a in "$@"; do
     case "$a" in
         --rescale|-r) rescale=1; scale_arg=(-vf scale=-2:720);;
         --force|-f) force_reencode=1;;
-        --skip|-s) skip_existing=1;;
     esac
 done
 
 [ -n "${force_reencode+x}" ] && echo "Forced re-encoding of HEVC videos enabled" >> "$logfile"
 [ -n "${rescale+x}" ] && echo "Rescaling to 720P enabled" >> "$logfile"
-[ -n "${skip_existing+x}" ] && echo "Skipping re-encoding of existing HEVC videos enabled" >> "$logfile"
 
 meta_comment=(-metadata comment="Re-encoded by ScreenPhantom 📺👻")
 
@@ -70,8 +68,8 @@ for f in *.avi *.mkv *.mp4; do
         [ -z "$codec" ] && continue
         this_subcodec="copy"
         case "$codec" in
-            ssa) this_subcodec="ass";;
-            mov_text|webvtt) this_subcodec="subrip";;
+            ssa) this_subcodec="ass" && meta_comment+=(-metadata:s:s:$sub_stream_idx "comment=Re-encoded by ScreenPhantom 📺👻") ;;
+            mov_text|webvtt) this_subcodec="subrip" && meta_comment+=(-metadata:s:s:$sub_stream_idx "comment=Re-encoded by ScreenPhantom 📺👻") ;;
         esac
         sub_args+=(-c:s:$sub_stream_idx "$this_subcodec")
         sub_stream_idx=$((sub_stream_idx + 1))
@@ -107,20 +105,18 @@ for f in *.avi *.mkv *.mp4; do
 
     # Skip if already hevc (unless forcing)
     is_hevc=0
-    if [ -z "${force_reencode+x}" ]; then
-        if ffprobe -c:v hevc -i "$f" >/dev/null 2>&1; then is_hevc=1; fi
-    fi
-
-    if [ "$is_hevc" -eq 1 ]; then
-        echo "Skipping $orig$ext - already processed" >> "$logfile"
-        continue
-    fi
-
     skip_encode=0
-    if [ -n "${skip_existing+x}" ]; then
-        skip_encode=1
-        echo "Skipping re-encoding of $orig$ext due to --skip argument" >> "$logfile"
-    elif [ -e "temp_hevc/$newname" ]; then
+    if [ -z "${force_reencode+x}" ]; then
+        while IFS= read -r codec; do
+            if [ "$codec" = "hevc" ]; then
+                is_hevc=1
+                skip_encode=1
+                echo "Skipping $orig$ext - already processed" >> "$logfile"
+            fi
+        done < <(ffprobe -v error -select_streams v -show_entries stream=codec_name -of default=noprint_wrappers=1:nokey=1 "$f")
+    fi
+
+    if [ -e "temp_hevc/$newname" ]; then
         if [ -e "temp_hevc/$newname.complete" ]; then
             skip_encode=1
             echo "Skipping $orig$ext - completion marker found" >> "$logfile"
@@ -148,21 +144,29 @@ for f in *.avi *.mkv *.mp4; do
         fi
     fi
 
-    # GalaxyTV meta title (probed from video stream title tag)
+    # Video meta title (probed from video stream title tag)
     meta_title=()
     while IFS= read -r title; do
         [ -z "$title" ] && continue
-        if echo "$title" | grep -qi GalaxyTV; then
-            meta_title=(-metadata "title=${title//x264/x265}")
+        newtitle="$title"
+        if [ -n "${force_reencode+x}" ]; then
+            newtitle="${newtitle//1080P/720P}"
+            newtitle="${newtitle//1080p/720p}"
         fi
+        if echo "$title" | grep -qiE "\WGalaxyTV|x264|X264|AVC\W"; then
+            newtitle="${newtitle//x264/x265}"
+            newtitle="${newtitle//X264/X265}"
+            newtitle="${newtitle//AVC/HEVC}"
+        fi
+        if [ "$newtitle" != "$title" ]; then meta_title=(-metadata "title=$newtitle"); fi
     done < <(ffprobe -v error -select_streams v -show_entries format_tags=title -of default=noprint_wrappers=1:nokey=1 "$f" 2>/dev/null)
 
     if [ "$skip_encode" -eq 0 ]; then
         if [ -e "$orig.srt" ]; then
             echo "Encoding $orig$ext and muxing $orig.srt to temp_hevc/$newname" >> "$logfile"
             if ffmpeg -i "$orig$ext" -i "$orig.srt" -map 0 -map 1 -map_chapters 0 -map_metadata 0 \
-                "${video_args[@]}" "${audio_args[@]}" "${sub_args[@]}" -c:t copy -c:d copy -movflags +faststart \
-                "${meta_title[@]}" "${meta_comment[@]}" "temp_hevc/$newname" -y; then
+                "${video_args[@]}" "${audio_args[@]}" "${sub_args[@]}" -c:t copy -movflags +faststart \
+                -metadata:s:s:0 language=eng "${meta_title[@]}" "${meta_comment[@]}" "temp_hevc/$newname" -y; then
                 : > "temp_hevc/$newname.complete"
                 echo "Successfully encoded and muxed $orig$ext and $orig.srt to $newname" >> "$logfile"
             else
@@ -172,7 +176,7 @@ for f in *.avi *.mkv *.mp4; do
         else
             echo "Encoding $orig$ext to temp_hevc/$newname" >> "$logfile"
             if ffmpeg -i "$orig$ext" -map 0 -map_chapters 0 -map_metadata 0 \
-                "${video_args[@]}" "${audio_args[@]}" "${sub_args[@]}" -c:t copy -c:d copy -movflags +faststart \
+                "${video_args[@]}" "${audio_args[@]}" "${sub_args[@]}" -c:t copy -movflags +faststart \
                 "${meta_title[@]}" "${meta_comment[@]}" "temp_hevc/$newname" -y; then
                 : > "temp_hevc/$newname.complete"
                 echo "Successfully encoded $orig$ext to $newname" >> "$logfile"
@@ -189,27 +193,21 @@ if [ "$error_occurred" -eq 0 ]; then
         [ -e "$f" ] || continue
         orig="${f%.*}"
         ext=".${f##*.}"
-        is_hevc=0
-        if [ -z "${force_reencode+x}" ]; then
-            if ffprobe -c:v hevc -i "$f" >/dev/null 2>&1; then is_hevc=1; fi
-        fi
-        if [ "$is_hevc" -eq 1 ]; then
-            echo "Skipping replacement for $orig$ext" >> "$logfile"
-        else
-            newname="$(encode_name "$orig")"
-            if [ -e "temp_hevc/$newname" ]; then
-                rm -f "$orig$ext"
-                if [ -e "$orig.srt" ]; then rm -f "$orig.srt"; fi
-                mv "temp_hevc/$newname" ./
-                rm -f "temp_hevc/$newname.complete"
-                echo "Replaced $orig$ext with $newname" >> "$logfile"
-            fi
+        newname="$(encode_name "$orig")"
+        if [ -e "temp_hevc/$newname" ]; then
+            rm -f "$orig$ext"
+            if [ -e "$orig.srt" ]; then rm -f "$orig.srt"; fi
+            mv "temp_hevc/$newname" ./ && echo "Replaced $orig$ext with $newname" || echo "Failed to replace $orig$ext with $newname"
+            rm -f "temp_hevc/$newname.complete"
+            echo "Replaced $orig$ext with $newname" >> "$logfile"
         fi
     done
     rmdir temp_hevc 2>/dev/null
     echo "All done! Check $logfile for details."
+    notify-send -a brth "Re-encoding completed" "Check $logfile for details."
 else
     echo "Errors occurred. Check outputs in temp_hevc and $logfile."
+    notify-send -a brth "Re-encoding completed with errors" "Check outputs in temp_hevc and $logfile for details."
 fi
 shopt -u nullglob
 echo "Ending HEVC re-encoding at $(date)" >> "$logfile"
